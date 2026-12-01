@@ -186,6 +186,29 @@ def calculate_features(
     features["current_channel_international"] = float(
         current.channel == "international_transfer"
     )
+    # Account-local directed ego graph: only counterparties visible in this account's
+    # seven-day causal history are used. Mutual in/out edges are a two-node cycle signal.
+    graph_events = [
+        event for event in event_history
+        if _within(event, as_of, WINDOWS["7d"])
+        and event.counterparty.startswith("acct-")
+    ]
+    inbound = {event.counterparty for event in graph_events if event.flow == "in"}
+    outbound = {event.counterparty for event in graph_events if event.flow == "out"}
+    mutual = inbound & outbound
+    features["graph_in_degree_7d"] = len(inbound)
+    features["graph_out_degree_7d"] = len(outbound)
+    features["graph_mutual_counterparties_7d"] = len(mutual)
+    features["graph_cycle_member_7d"] = float(bool(mutual))
+    features["graph_reciprocity_7d"] = (
+        round(len(mutual) / len(inbound | outbound), 6) if inbound | outbound else 0.0
+    )
+    features["graph_in_amount_7d_mad"] = round(
+        sum(event.amount for event in graph_events if event.flow == "in"), 2
+    )
+    features["graph_out_amount_7d_mad"] = round(
+        sum(event.amount for event in graph_events if event.flow == "out"), 2
+    )
     return features
 
 

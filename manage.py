@@ -53,7 +53,13 @@ def wait_for_services() -> None:
         result = compose("ps", "--format", "json", capture=True)
         try:
             services = [json.loads(line) for line in result.stdout.splitlines() if line.strip()]
-            if len(services) >= 3 and all("healthy" in item.get("Health", "") for item in services):
+            required = {"kafka", "postgres", "grafana"}
+            healthy = {
+                item.get("Service")
+                for item in services
+                if "healthy" in item.get("Health", "")
+            }
+            if required.issubset(healthy):
                 return
         except json.JSONDecodeError:
             pass

@@ -1,0 +1,43 @@
+{
+  "uid": "aml-overview",
+  "title": "AML — suivi des alertes",
+  "tags": ["aml", "simulation"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "10s",
+  "time": {"from": "2027-01-01T00:00:00.000Z", "to": "2027-04-01T00:00:00.000Z"},
+  "panels": [
+    {
+      "id": 1, "title": "Alertes récentes classées par risque", "type": "table",
+      "datasource": {"type": "postgres", "uid": "aml-postgres"},
+      "gridPos": {"h": 10, "w": 24, "x": 0, "y": 0},
+      "targets": [{"format": "table", "rawQuery": true, "rawSql": "SELECT alerted_at AS time, account_id, tx_id, risk_score, explanation->>'message_fr' AS explication FROM alerts WHERE $__timeFilter(alerted_at) ORDER BY risk_score DESC LIMIT 100", "refId": "A"}],
+      "options": {"showHeader": true, "sortBy": [{"displayName": "risk_score", "desc": true}]}
+    },
+    {
+      "id": 2, "title": "Nombre d'alertes par jour", "type": "timeseries",
+      "datasource": {"type": "postgres", "uid": "aml-postgres"},
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 10},
+      "targets": [{"format": "time_series", "rawQuery": true, "rawSql": "SELECT date_trunc('day', alerted_at) AS time, count(*)::double precision AS alertes FROM alerts WHERE $__timeFilter(alerted_at) GROUP BY 1 ORDER BY 1", "refId": "A"}],
+      "fieldConfig": {"defaults": {"unit": "short"}, "overrides": []}, "options": {"legend": {"showLegend": true}, "tooltip": {"mode": "single"}}
+    },
+    {
+      "id": 3, "title": "Features traitées par heure", "type": "timeseries",
+      "datasource": {"type": "postgres", "uid": "aml-postgres"},
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 10},
+      "targets": [{"format": "time_series", "rawQuery": true, "rawSql": "SELECT date_trunc('hour', as_of) AS time, count(*)::double precision AS features FROM account_features_stream WHERE $__timeFilter(as_of) GROUP BY 1 ORDER BY 1", "refId": "A"}],
+      "fieldConfig": {"defaults": {"unit": "short"}, "overrides": []}, "options": {"legend": {"showLegend": true}, "tooltip": {"mode": "single"}}
+    },
+    {
+      "id": 4, "title": "Scores récents", "type": "table",
+      "datasource": {"type": "postgres", "uid": "aml-postgres"},
+      "gridPos": {"h": 8, "w": 24, "x": 0, "y": 18},
+      "targets": [{"format": "table", "rawQuery": true, "rawSql": "SELECT scored_at AS time, account_id, tx_id, risk_score, model_versions FROM scores WHERE $__timeFilter(scored_at) ORDER BY scored_at DESC LIMIT 200", "refId": "A"}],
+      "options": {"showHeader": true}
+    }
+  ],
+  "annotations": {"list": []},
+  "templating": {"list": []},
+  "links": []
+}

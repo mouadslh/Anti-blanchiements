@@ -1,0 +1,142 @@
+\documentclass[12pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[french]{babel}
+\usepackage{geometry}
+\usepackage{longtable}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{xcolor}
+\usepackage{hyperref}
+\usepackage{enumitem}
+\geometry{margin=2.4cm}
+\hypersetup{colorlinks=true,linkcolor=blue,urlcolor=blue}
+\setlength{\parskip}{0.55em}
+\setlength{\parindent}{0pt}
+\renewcommand{\arraystretch}{1.2}
+
+\title{Compte rendu technique\\Contrat de données et scénarios de fraude simulés}
+\author{Projet de détection du blanchiment en flux}
+\date{Version 1.0 -- \today}
+
+\begin{document}
+\maketitle
+\begin{abstract}
+Ce compte rendu présente le contrat des événements échangés par le système et décrit les cinq scénarios de blanchiment injectés par le simulateur. Il précise les champs observables, la séparation entre événements et vérité terrain, les signaux recherchés ainsi que les limites d'interprétation. Les données sont synthétiques : les scénarios décrivent des comportements construits pour évaluer un prototype et ne constituent ni des dossiers réels ni des conclusions juridiques.
+\end{abstract}
+\tableofcontents
+\newpage
+
+\section{Objet et périmètre}
+Le projet simule des transactions afin d'étudier la détection d'activités atypiques dans un flux. Le parcours visé est : génération des transactions, calcul de variables, attribution d'un score de risque et production éventuelle d'une alerte. Le contrat v1 fournit un format commun au simulateur, à Kafka, au traitement de flux, au scoring et au stockage.
+
+Le terme « fraude » est employé ici au sens courant pour désigner les scénarios simulés. Le projet traite plus précisément de typologies de blanchiment. Une alerte est un signal à examiner par un analyste ; elle ne prouve pas qu'une infraction a eu lieu.
+
+\section{Contrat des données}
+\subsection{Événement de transaction}
+Chaque événement est un objet JSON encodé en UTF-8, transmis seul dans un message. La clé Kafka est \texttt{source\_account\_id}. Les horodatages représentent l'heure simulée en UTC et portent un fuseau explicite (\texttt{Z} ou \texttt{+00:00}). Tous les champs ci-dessous sont obligatoires dans la version 1.
+
+\begin{longtable}{>{\ttfamily}p{.25\linewidth} p{.19\linewidth} p{.48\linewidth}}
+\toprule Champ & Type & Règle / sens \\ \midrule
+\endhead
+tx\_id & chaîne & Identifiant unique et non vide de la transaction. \\
+timestamp & date ISO-8601 & Instant de l'événement avec fuseau UTC explicite. \\
+source\_account\_id & chaîne & Compte émetteur, non vide ; sert également de clé Kafka. \\
+target\_account\_id & chaîne & Compte ou contrepartie destinataire, non vide ; peut être externe. \\
+amount & nombre décimal & Montant positif exprimé en MAD selon la configuration de simulation. Les booléens, valeurs non finies et montants invalides sont refusés. \\
+currency & chaîne & Devise de l'événement ; valeur par défaut du projet : \texttt{MAD}. \\
+channel & énumération & \texttt{cash\_deposit}, \texttt{cash\_withdrawal}, \texttt{transfer}, \texttt{card} ou \texttt{international\_transfer}. \\
+source\_customer\_type & énumération & Profil du compte émetteur : \texttt{salaried}, \texttt{student}, \texttt{merchant} ou \texttt{company}. \\
+city & chaîne & Ville associée à l'événement, non vide. \\
+\bottomrule
+\end{longtable}
+
+Un champ manquant ou supplémentaire rend le message invalide en v1. Cette règle permet notamment de repérer l'ajout accidentel de variables de vérité terrain au flux de transactions.
+
+\subsection{Exemple de message}
+\begin{verbatim}
+{
+  "tx_id": "tx-000001",
+  "timestamp": "2026-01-15T10:30:00Z",
+  "source_account_id": "acct-001",
+  "target_account_id": "acct-927",
+  "amount": 1250.50,
+  "currency": "MAD",
+  "channel": "transfer",
+  "source_customer_type": "salaried",
+  "city": "Casablanca"
+}
+\end{verbatim}
+
+\subsection{Messages produits en aval}
+Les formes des messages de sortie sont des propositions techniques décrites dans le contrat v1. Leur granularité et certains champs restent à valider par l'équipe.
+\begin{itemize}[leftmargin=*]
+  \item \textbf{Features :} identifiant de compte, début et fin de fenêtre, puis variables calculées. Les fenêtres métier sont notamment 1 heure, 24 heures et 7 jours.
+  \item \textbf{Score :} compte, transaction, score de risque compris entre 0 et 1, versions des modèles et horodatage du score.
+  \item \textbf{Alerte :} informations du score complétées par une explication (par exemple règles activées ou variables contributives).
+\end{itemize}
+Le plan d'évaluation emploie aussi une unité compte-jour. L'agrégation des scores de transaction vers une alerte compte-jour doit donc être explicitée avant de comparer les résultats à cette unité.
+
+\subsection{Labels et séparation de la vérité terrain}
+Les labels décrivent hors ligne les comptes et périodes associés à un scénario. Ils comprennent \texttt{account\_id}, \texttt{tx\_id} (éventuellement nul), \texttt{scenario}, \texttt{role}, \texttt{start\_ts} et \texttt{end\_ts}. Le schéma PostgreSQL prévoit une table \texttt{labels} distincte des transactions, variables, scores et alertes.
+
+Les champs de label ne sont jamais ajoutés aux messages \texttt{transactions}. Le service de scoring ne doit pas accéder à cette vérité terrain ; elle est réservée à la construction des cibles d'entraînement et à l'évaluation hors ligne. Cette séparation réduit le risque de fuite de cible.
+
+\section{Scénarios simulés}
+Les événements de scénario sont fabriqués à partir des champs du contrat. Les paramètres numériques (seuil, nombres de comptes, durées, montants et taux de mélange) sont des hypothèses réglables dans \texttt{config/simulator.yaml}, et non des statistiques observées. Les opérations normales mêlées à un scénario sont parfois laissées sans label afin de rendre les cas moins artificiels.
+
+\subsection{Fractionnement (\textit{structuring} / \textit{smurfing})}
+\textbf{Mécanisme simulé.} Plusieurs comptes déposent des espèces en montants répétés situés juste sous un seuil de surveillance paramétrable. Après une période donnée, ces comptes transfèrent les sommes cumulées vers un compte collecteur.
+
+\textbf{Signaux observables.} Répétition de dépôts en espèces, montants proches les uns des autres ou du seuil simulé, activité simultanée sur plusieurs comptes ou villes, puis virements convergents vers un même bénéficiaire. Les variables de volume, montant agrégé, proximité du seuil, diversité des villes et liens entre contreparties peuvent aider à caractériser ce motif.
+
+\textbf{Confusions possibles.} Les commerçants peuvent déposer légitimement leurs recettes de façon fréquente. Le montant proche d'un seuil, pris isolément, n'est donc pas une preuve.
+
+\subsection{Empilement de transactions (\textit{layering})}
+\textbf{Mécanisme simulé.} Un dépôt initial est réparti en une ou plusieurs chaînes de virements. Des comptes intermédiaires font transiter les fonds en peu de temps ; une petite commission peut être simulée à chaque saut et une sortie internationale peut clôturer certaines chaînes.
+
+\textbf{Signaux observables.} Plusieurs transferts rapprochés dans le temps, parcours en chaîne ou branches parallèles, montants proches avec légère diminution, et éventuellement transfert international en sortie. La vitesse des flux, le nombre de contreparties et les relations entre entrées et sorties sont pertinents.
+
+\textbf{Confusions possibles.} Les virements entre membres d'une famille, règlements d'entreprises partenaires ou paiements groupés peuvent aussi former des chaînes légitimes.
+
+\subsection{Comptes relais (\textit{mule accounts})}
+\textbf{Mécanisme simulé.} Plusieurs émetteurs créditent un compte relais. Celui-ci retransmet rapidement une partie des fonds vers plusieurs destinataires et peut en retirer une fraction en espèces. Le simulateur peut représenter un compte récemment actif et mêler quelques opérations ordinaires.
+
+\textbf{Signaux observables.} Nombreuses entrées de sources distinctes, délai court avant la sortie, forte proportion des sommes retransmises, dispersion vers plusieurs bénéficiaires et retrait d'espèces. Les caractéristiques de volume, de contreparties et de délai entrant-sortant sont utiles.
+
+\textbf{Confusions possibles.} Une cagnotte familiale, une association ou une redistribution légitime peut présenter des entrées multiples suivies de sorties.
+
+\subsection{Flux circulaires (\textit{round-tripping})}
+\textbf{Mécanisme simulé.} Des virements circulent entre plusieurs sociétés et reviennent au compte de départ. Le cycle peut être répété, avec une diminution paramétrée des montants à chaque tour et des valeurs parfois arrondies.
+
+\textbf{Signaux observables.} Cycle dans le graphe des contreparties, récurrence du même trajet, sommes proches et retours vers l'origine sur une période limitée. Une répétition sans justification économique apparente serait un motif à examiner, mais la justification ne figure pas dans le contrat de transaction.
+
+\textbf{Confusions possibles.} Des paiements croisés entre partenaires commerciaux peuvent créer des boucles sans activité illicite.
+
+\subsection{Sociétés écran (\textit{shell companies})}
+\textbf{Mécanisme simulé.} Des comptes de sociétés connaissent une période de dormance, puis reçoivent des fonds de plusieurs contreparties et les font transiter rapidement vers d'autres sociétés ou vers une contrepartie externe. Le volume sortant est construit pour être proche du volume entrant. Une activité d'apparence ordinaire peut être ajoutée.
+
+\textbf{Signaux observables.} Période d'inactivité, hausse soudaine des flux, entrées multiples, sorties rapides, part élevée des fonds en transit et faible variété de l'activité apparente. Le contrat ne contient toutefois ni bénéficiaire effectif, ni personnel, ni factures, ni objet social ; ces informations ne peuvent donc pas être déduites du seul événement.
+
+\textbf{Confusions possibles.} Une entreprise nouvellement créée peut recevoir son premier grand contrat et avoir une activité initialement concentrée. L'absence de certaines données métier limite la conclusion.
+
+\section{Lecture des résultats et limites}
+\begin{enumerate}[leftmargin=*]
+  \item Les seuils du simulateur sont des paramètres de génération. Le seuil par défaut de 100\,000 MAD mentionné dans les hypothèses du projet est un déclencheur simulé, et ne doit pas être présenté comme un seuil légal général de déclaration au Maroc.
+  \item Le schéma ne transporte pas le solde de compte, le bénéficiaire effectif, le pays détaillé de destination, la justification économique ou les documents client. Les signaux qui nécessitent ces données restent hors périmètre du contrat actuel.
+  \item Les comportements sont synthétiques et dépendent des profils, distributions et taux configurés. Les scores mesurent la capacité du prototype à retrouver ces motifs simulés ; ils ne démontrent pas une performance équivalente sur des transactions réelles.
+  \item Une transaction atypique peut avoir une explication légitime. L'outil sert au tri et à l'analyse, et toute conclusion exige un examen contextualisé.
+\end{enumerate}
+
+\section{Conclusion}
+Le contrat v1 établit un format strict et minimal pour les événements de transaction, tout en isolant les labels nécessaires à l'évaluation. Les cinq scénarios couvrent le fractionnement, l'empilement, les comptes relais, les flux circulaires et les sociétés écran. Ils sont traduits en motifs temporels et relationnels calculables à partir du flux, avec des limites explicites lorsque des données métier manquent. Les formes détaillées de \texttt{features}, \texttt{scores} et \texttt{alerts}, ainsi que la granularité finale des alertes, doivent être confirmées par l'équipe avant de considérer le contrat entièrement gelé.
+
+\section*{Documents du projet utilisés}
+\begin{itemize}[leftmargin=*]
+  \item \texttt{docs/data\_contract.md} : champs et propositions de messages.
+  \item \texttt{docs/typologies.md} : catalogue des typologies et signaux.
+  \item \texttt{docs/simulator\_assumptions.md} : hypothèses de simulation.
+  \item \texttt{src/aml/simulator/scenarios.py} et \texttt{sql/schema.sql} : implémentation des scénarios et schéma de stockage.
+\end{itemize}
+\end{document}

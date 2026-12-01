@@ -81,15 +81,19 @@ Objectif : des transactions réalistes, dont une part suspecte étiquetée, circ
 
 **Mouad**
 
-- [ ] Simuler le comportement normal par profil (salarié, étudiant, commerçant, entreprise) avec la saisonnalité : salaires en fin de mois, Ramadan, Aïd.
-- [ ] Écrire le producteur Kafka avec un débit réglable.
-- [ ] Stocker les transactions brutes dans PostgreSQL.
+- [ ] Implémenter le générateur de clients, comptes et transactions normales pour les profils salarié, étudiant, commerçant et entreprise.
+- [ ] Ajouter les rythmes d'activité et la saisonnalité retenus dans les hypothèses (fin de mois, Ramadan, Aïd), avec des paramètres configurables.
+- [ ] Écrire le producteur Kafka configurable (débit, durée, graine aléatoire) et publier selon le contrat de données v1.
+- [ ] Persister les transactions brutes dans PostgreSQL et vérifier l'absence de doublons avec un identifiant d'événement stable.
+- [ ] Documenter les commandes de génération et de rejeu, et vérifier qu'une même graine produit le même jeu de données.
 
 **Mounir**
 
-- [ ] Coder l'injecteur de scénarios : fractionnement sous le seuil, enchaînement de virements, comptes relais, flux circulaires, société écran.
-- [ ] Écrire les étiquettes de vérité terrain dans une table séparée du flux.
-- [ ] Ajouter des paramètres d'intensité et de sophistication par scénario.
+- [ ] Implémenter les scénarios de fractionnement sous le seuil, enchaînement de virements, comptes relais, flux circulaires et société écran, conformément au catalogue de typologies.
+- [ ] Produire pour chaque événement une étiquette de vérité terrain et les métadonnées du scénario dans une table ou un fichier séparé du flux opérationnel.
+- [ ] Paramétrer l'intensité et la sophistication de chaque scénario, ainsi que la graine aléatoire, sans exposer les étiquettes au consommateur de scoring.
+- [ ] Vérifier que chaque scénario génère les signaux attendus et que les transactions normales restent étiquetées comme normales.
+- [ ] Rédiger un court rapport de contrôle des scénarios et des taux de cas suspects.
 
 **Ensemble**
 
@@ -104,20 +108,25 @@ Objectif : un premier pipeline complet, même imparfait, de la transaction au sc
 
 **Mouad**
 
-- [ ] Écrire le job Spark Structured Streaming : lecture de Kafka, watermark, variables sur fenêtres glissantes.
-- [ ] Écrire les résultats dans PostgreSQL et dans le topic `features`.
-- [ ] Activer les checkpoints pour la reprise après arrêt.
+- [ ] Implémenter le job Spark Structured Streaming qui lit `transactions`, valide le schéma et calcule les variables convenues sur fenêtres glissantes (1 h, 24 h, 7 jours).
+- [ ] Gérer les événements en retard avec un watermark et traiter les reprises sans produire de doublons.
+- [ ] Publier les variables dans le topic `features` et les persister dans PostgreSQL selon le contrat de données.
+- [ ] Configurer les checkpoints et vérifier la reprise du job après un arrêt.
+- [ ] Exposer les paramètres utiles (fenêtres, watermark, débit) dans la configuration et documenter le lancement local.
 
 **Mounir**
 
-- [ ] Coder la baseline à règles métier (seuils, fractionnement).
-- [ ] Entraîner Isolation Forest et XGBoost avec un découpage temporel strict : entraînement sur le passé, test sur le futur.
-- [ ] Traiter le déséquilibre des classes (poids, choix du seuil) et mesurer les premières métriques hors ligne.
+- [ ] Coder une baseline de règles métier traçables couvrant notamment les seuils et le fractionnement, et produire un score conforme au contrat.
+- [ ] Préparer l'entraînement d'Isolation Forest et de XGBoost à partir des variables calculées, en excluant les étiquettes et toute information future des entrées.
+- [ ] Utiliser un découpage temporel strict (entraînement passé, validation puis test futur) et traiter le déséquilibre des classes par pondération et choix du seuil.
+- [ ] Mesurer les premières métriques hors ligne, dont precision@k et recall par typologie, et consigner la matrice de confusion et les seuils retenus.
+- [ ] Sauvegarder les modèles, la configuration et les résultats de façon reproductible; ajouter un contrôle contre la fuite de données.
 
 **Ensemble**
 
-- [ ] Brancher le modèle dans un consommateur de scoring qui lit `features` et écrit `scores`.
-- [ ] Préparer la démo intermédiaire.
+- [ ] Définir et implémenter le branchement du scoring : consommation de `features`, application des règles/modèles et publication des résultats dans `scores`.
+- [ ] Vérifier ensemble le parcours de bout en bout et la cohérence des identifiants, horodatages, scores et étiquettes conservées séparément.
+- [ ] Préparer la démo intermédiaire et le tableau de comparaison des règles, d'Isolation Forest et de XGBoost.
 
 **Livrable :** démo simulateur → Kafka → Spark → score, tableau comparatif règles / Isolation Forest / XGBoost.
 

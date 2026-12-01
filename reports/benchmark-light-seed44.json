@@ -1,0 +1,13 @@
+{
+  "run_id": "f3343f1315",
+  "transactions_requested": 600,
+  "transactions_per_second_requested": 100,
+  "scores_received": 600,
+  "score_coverage": 1.0,
+  "elapsed_seconds": 29.341,
+  "end_to_end_throughput_scores_per_second": 20.449,
+  "latency_seconds_p50": 23.881729000000632,
+  "latency_seconds_p95": 27.186336499999015,
+  "missing_scores": 0,
+  "scope": "smoke benchmark only; one short run, not the 10-minute x 3 final protocol"
+}

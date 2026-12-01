@@ -37,24 +37,26 @@ CREATE TABLE IF NOT EXISTS account_features (
 );
 
 CREATE TABLE IF NOT EXISTS scores (
-    tx_id TEXT PRIMARY KEY,
+    tx_id TEXT NOT NULL,
     account_id TEXT NOT NULL,
     risk_score NUMERIC NOT NULL CHECK (risk_score >= 0 AND risk_score <= 1),
     model_versions JSONB NOT NULL,
     scored_at TIMESTAMPTZ NOT NULL,
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (account_id, tx_id)
 );
 
 CREATE INDEX IF NOT EXISTS idx_scores_risk_time ON scores (risk_score DESC, scored_at DESC);
 
 CREATE TABLE IF NOT EXISTS alerts (
-    tx_id TEXT PRIMARY KEY,
+    tx_id TEXT NOT NULL,
     account_id TEXT NOT NULL,
     risk_score NUMERIC NOT NULL CHECK (risk_score >= 0 AND risk_score <= 1),
     model_versions JSONB NOT NULL,
     explanation JSONB NOT NULL,
     alerted_at TIMESTAMPTZ NOT NULL,
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (account_id, tx_id)
 );
 
 CREATE INDEX IF NOT EXISTS idx_alerts_risk_time ON alerts (risk_score DESC, alerted_at DESC);

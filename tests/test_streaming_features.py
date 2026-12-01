@@ -65,6 +65,24 @@ def test_transaction_expands_internal_counterparty_and_cash_flow():
     assert source.counterparty == "acct-000002"
 
 
+def test_graph_ego_features_detect_reciprocal_two_account_cycle_without_future_data():
+    base = datetime(2026, 1, 1, tzinfo=UTC)
+    history = [
+        event("out", (base - timedelta(minutes=3)).isoformat(), flow="out", cp="acct-000002"),
+        event("return", (base - timedelta(minutes=2)).isoformat(), flow="in", side="target", cp="acct-000002"),
+        event("future", (base + timedelta(minutes=1)).isoformat(), flow="out", cp="acct-000003"),
+    ]
+    features = calculate_features(
+        history, event("current", base.isoformat(), flow="out", cp="acct-000004"),
+        FeatureConfig(1000, 30, 1),
+    )
+    assert features["graph_in_degree_7d"] == 1
+    assert features["graph_out_degree_7d"] == 2
+    assert features["graph_mutual_counterparties_7d"] == 1
+    assert features["graph_cycle_member_7d"] == 1.0
+    assert features["graph_reciprocity_7d"] == pytest.approx(1 / 2)
+
+
 @pytest.mark.integration
 def test_checkpoint_restart_reprocesses_no_rows(tmp_path):
     """Exercise Spark's real file source, state store and durable checkpoint on restart."""

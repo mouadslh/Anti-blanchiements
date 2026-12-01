@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import time
+from datetime import datetime
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -14,6 +15,70 @@ from aml.common.schemas import validate_alert, validate_score
 from aml.scoring.models import load_config, score_one_feature_message
 
 LOG = logging.getLogger("aml.scoring.consumer")
+
+
+def _postgres_dsn() -> str:
+    return (
+        f"host={os.environ.get('POSTGRES_HOST', 'postgres')} "
+        f"port={os.environ.get('POSTGRES_PORT', '5432')} "
+        f"dbname={os.environ.get('POSTGRES_DB', 'aml')} "
+        f"user={os.environ.get('POSTGRES_USER', 'aml')} "
+        f"password={os.environ.get('POSTGRES_PASSWORD', 'aml_local_dev')}"
+    )
+
+
+def _persist_result(score: dict[str, Any], alert: dict[str, Any] | None) -> None:
+    """Idempotently persist the Kafka output so Grafana can query live results."""
+    try:
+        import psycopg
+    except ImportError as exc:
+        raise RuntimeError("Installez psycopg[binary] pour persister les résultats du scorer.") from exc
+    scored_at = datetime.fromisoformat(score["ts"])
+    with psycopg.connect(_postgres_dsn()) as connection:
+        connection.execute(
+            """CREATE TABLE IF NOT EXISTS scores (
+                 tx_id TEXT NOT NULL, account_id TEXT NOT NULL,
+                 risk_score NUMERIC NOT NULL CHECK (risk_score BETWEEN 0 AND 1),
+                 model_versions JSONB NOT NULL, scored_at TIMESTAMPTZ NOT NULL,
+                 updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                 PRIMARY KEY (account_id, tx_id))"""
+        )
+        connection.execute(
+            """CREATE TABLE IF NOT EXISTS alerts (
+                 tx_id TEXT NOT NULL, account_id TEXT NOT NULL,
+                 risk_score NUMERIC NOT NULL CHECK (risk_score BETWEEN 0 AND 1),
+                 model_versions JSONB NOT NULL, explanation JSONB NOT NULL,
+                 alerted_at TIMESTAMPTZ NOT NULL,
+                 updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                 PRIMARY KEY (account_id, tx_id))"""
+        )
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_alerts_risk_time ON alerts (risk_score DESC, alerted_at DESC)"
+        )
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_scores_risk_time ON scores (risk_score DESC, scored_at DESC)"
+        )
+        connection.execute(
+            """INSERT INTO scores (tx_id, account_id, risk_score, model_versions, scored_at)
+               VALUES (%s, %s, %s, %s, %s)
+               ON CONFLICT (account_id, tx_id) DO UPDATE SET
+                 risk_score = EXCLUDED.risk_score, model_versions = EXCLUDED.model_versions,
+                 scored_at = EXCLUDED.scored_at, updated_at = now()""",
+            (score["tx_id"], score["account_id"], score["risk_score"],
+             json.dumps(score["model_versions"]), scored_at),
+        )
+        if alert is not None:
+            connection.execute(
+                """INSERT INTO alerts
+                   (tx_id, account_id, risk_score, model_versions, explanation, alerted_at)
+                   VALUES (%s, %s, %s, %s, %s, %s)
+                   ON CONFLICT (account_id, tx_id) DO UPDATE SET
+                     risk_score = EXCLUDED.risk_score, model_versions = EXCLUDED.model_versions,
+                     explanation = EXCLUDED.explanation, alerted_at = EXCLUDED.alerted_at,
+                     updated_at = now()""",
+                (alert["tx_id"], alert["account_id"], alert["risk_score"],
+                 json.dumps(alert["model_versions"]), json.dumps(alert["explanation"]), scored_at),
+            )
 
 
 def _delivery_error(errors: list[str], error: Any, _message: Any) -> None:
@@ -36,7 +101,19 @@ def score_payload(payload: dict[str, Any], bundle: dict[str, Any], model_name: s
     validate_score(message)
     threshold = float(bundle["thresholds"][model_name])
     alert = None
-    if score >= threshold:
+    # Chosen thresholds may be max(score)+1e-12 to encode the no-alert option. Treat that
+    # representational epsilon as equality so an exactly-threshold rule score is not lost.
+    if score + 1e-9 >= threshold:
+        graph = {
+            name: payload["features"][name]
+            for name in (
+                "graph_in_degree_7d", "graph_out_degree_7d",
+                "graph_mutual_counterparties_7d", "graph_cycle_member_7d",
+                "graph_reciprocity_7d", "graph_in_amount_7d_mad", "graph_out_amount_7d_mad",
+                "graph_pagerank_7d", "graph_community_size_7d",
+            )
+            if name in payload["features"]
+        }
         alert = {
             **message,
             "explanation": {
@@ -44,6 +121,7 @@ def score_payload(payload: dict[str, Any], bundle: dict[str, Any], model_name: s
                 "threshold": threshold,
                 "fired_rules": fired_rules,
                 "top_features": top_features,
+                "graph": graph or None,
                 "message_fr": (
                     f"Score {model_name} de {score:.3f}, supérieur ou égal au seuil "
                     f"calibré {threshold:.3f}. Vérifier les opérations récentes du compte."
@@ -116,6 +194,7 @@ def run_consumer(config: dict[str, Any] | None = None) -> None:
                     value=json.dumps(alert, separators=(",", ":")).encode(),
                     callback=partial(_delivery_error, callback_errors),
                 )
+            _persist_result(score, alert)
             remaining = producer.flush(30)
             if callback_errors:
                 raise RuntimeError(f"Kafka output delivery failed: {callback_errors}")

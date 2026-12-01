@@ -96,6 +96,14 @@ def rule_prediction(
         )
     ):
         hits.append(("high_risk_channel", float(channel.get("score", 0.65))))
+    graph = rules_config.get("graph", {})
+    if value("graph_cycle_member_7d") >= 1:
+        hits.append(("directed_cycle", float(graph.get("cycle_score", 0.92))))
+    if (
+        value("graph_in_degree_7d") + value("graph_out_degree_7d")
+        >= float(graph.get("hub_min_degree", 12))
+    ):
+        hits.append(("high_network_degree", float(graph.get("hub_score", 0.70))))
     return max((score for _, score in hits), default=0.0), [name for name, _ in hits]
 
 
@@ -110,11 +118,14 @@ def _require_ml() -> tuple[Any, Any, Any, Any]:
     return joblib, np, IsolationForest, XGBClassifier
 
 
-def _matrix(rows: list[dict[str, Any]], medians: list[float] | None = None) -> tuple[Any, list[float]]:
+def _matrix(
+    rows: list[dict[str, Any]], medians: list[float] | None = None,
+    feature_names: tuple[str, ...] | list[str] = FEATURE_NAMES,
+) -> tuple[Any, list[float]]:
     _, np, _, _ = _require_ml()
-    columns: list[list[float]] = [[] for _ in FEATURE_NAMES]
+    columns: list[list[float]] = [[] for _ in feature_names]
     for row in rows:
-        for index, name in enumerate(FEATURE_NAMES):
+        for index, name in enumerate(feature_names):
             value = row["features"].get(name)
             columns[index].append(float(value) if value is not None else math.nan)
     matrix = np.asarray(columns, dtype=float).T
@@ -143,8 +154,9 @@ def _fit_bundle(rows: list[dict[str, Any]], train_ids: list[int], validation_ids
     y_train = np.asarray([row["label"] for row in train], dtype=int)
     if len(set(y_train.tolist())) < 2:
         raise ValueError(f"Seed {seed}: bloc d'entraînement sans deux classes")
-    x_train, medians = _matrix(train)
-    x_validation, _ = _matrix(validation, medians)
+    feature_names = tuple(config.get("model_feature_names", FEATURE_NAMES))
+    x_train, medians = _matrix(train, feature_names=feature_names)
+    x_validation, _ = _matrix(validation, medians, feature_names)
 
     limits = config["evaluation"]
     max_iforest_rows = int(limits["max_iforest_rows"])
@@ -213,7 +225,7 @@ def _fit_bundle(rows: list[dict[str, Any]], train_ids: list[int], validation_ids
 
     bundle = {
         "seed": seed,
-        "feature_names": FEATURE_NAMES,
+        "feature_names": feature_names,
         "medians": medians,
         "iforest_center": center.tolist(),
         "iforest_scale": scale.tolist(),
@@ -356,7 +368,8 @@ def choose_threshold(
 
 def _score_bundle(rows: list[dict[str, Any]], bundle: dict[str, Any]) -> dict[str, list[float]]:
     _, np, _, _ = _require_ml()
-    matrix, _ = _matrix(rows, bundle["medians"])
+    feature_names = tuple(bundle.get("feature_names", FEATURE_NAMES))
+    matrix, _ = _matrix(rows, bundle["medians"], feature_names)
     transformed = (matrix - np.asarray(bundle["iforest_center"])) / np.asarray(
         bundle["iforest_scale"]
     )
@@ -389,17 +402,23 @@ def score_one_feature_message(
         top = [{"feature": name, "value": None, "importance": None} for name in fired]
     else:
         _, np, _, _ = _require_ml()
-        matrix, _ = _matrix([row], bundle["medians"])
+        feature_names = tuple(bundle.get("feature_names", FEATURE_NAMES))
+        matrix, _ = _matrix([row], bundle["medians"], feature_names)
     if model_name == "xgboost":
         estimator = bundle["xgboost"]
-        importances = estimator.feature_importances_
-        indexes = np.argsort(importances)[::-1]
         score = float(estimator.predict_proba(matrix)[0, 1])
+        # XGBoost's pred_contribs returns exact TreeSHAP contributions plus the bias term.
+        import xgboost as xgb
+
+        feature_names = tuple(bundle.get("feature_names", FEATURE_NAMES))
+        dmatrix = xgb.DMatrix(matrix, feature_names=list(feature_names))
+        contributions = estimator.get_booster().predict(dmatrix, pred_contribs=True)[0][:-1]
+        indexes = np.argsort(np.abs(contributions))[::-1]
         top = [
-            {"feature": FEATURE_NAMES[int(index)], "value": features.get(FEATURE_NAMES[int(index)]),
-             "importance": float(importances[int(index)])}
+            {"feature": feature_names[int(index)], "value": features.get(feature_names[int(index)]),
+             "shap_value": float(contributions[int(index)])}
             for index in indexes[:3]
-            if float(importances[int(index)]) > 0
+            if abs(float(contributions[int(index)])) > 1e-12
         ]
     elif model_name == "isolation_forest":
         transformed = (matrix - np.asarray(bundle["iforest_center"])) / np.asarray(
@@ -535,6 +554,7 @@ def train_all(config: dict[str, Any]) -> dict[str, Any]:
         summaries.append(
             {
                 "seed": seed,
+                "model_features": list(config.get("model_feature_names", FEATURE_NAMES)),
                 "rows": {name: len(indices) for name, indices in splits.items()},
                 "positive_train_days": sum(rows[index]["label"] for index in splits["train"]),
                 "validation_calibration": bundle["validation"],
@@ -553,6 +573,7 @@ def train_all(config: dict[str, Any]) -> dict[str, Any]:
     manifest = {
         "profile": config["dataset_profile"],
         "seeds": list(config["seeds"]),
+        "model_features": list(config.get("model_feature_names", FEATURE_NAMES)),
         "runtime_versions": {
             "numpy": np.__version__,
             "scikit_learn": sklearn.__version__,
