@@ -38,6 +38,13 @@ FEATURE_NAMES = (
     "days_since_previous_tx",
     "current_channel_cash",
     "current_channel_international",
+    "graph_in_degree_7d",
+    "graph_out_degree_7d",
+    "graph_mutual_counterparties_7d",
+    "graph_cycle_member_7d",
+    "graph_reciprocity_7d",
+    "graph_in_amount_7d_mad",
+    "graph_out_amount_7d_mad",
 )
 
 

@@ -1,6 +1,7 @@
 import csv
 
 from aml.scoring.dataset import FEATURE_NAMES, build_account_days, temporal_masks
+from aml.scoring.graph import graph_snapshot_features
 from aml.scoring.models import rule_prediction
 from aml.simulator.labels import LABEL_FIELDS
 
@@ -107,3 +108,29 @@ def test_rule_baseline_explains_structuring_and_dormant_activation():
     score, fired = rule_prediction(features)
     assert score == 0.95
     assert fired == ["structuring", "dormant_then_active", "high_risk_channel"]
+
+
+def test_graph_rules_detect_a_reciprocal_cycle():
+    score, fired = rule_prediction({"graph_cycle_member_7d": 1})
+    assert score == 0.92
+    assert fired == ["directed_cycle"]
+
+
+def test_graph_snapshot_detects_directed_cycle_and_ignores_future_edges():
+    from datetime import datetime
+
+    rows = [
+        {"timestamp": "2027-01-15T10:00:00Z", "source_account_id": "acct-000001",
+         "target_account_id": "acct-000002", "amount": 100},
+        {"timestamp": "2027-01-15T11:00:00Z", "source_account_id": "acct-000002",
+         "target_account_id": "acct-000001", "amount": 80},
+        {"timestamp": "2027-01-17T11:00:00Z", "source_account_id": "acct-000002",
+         "target_account_id": "acct-000003", "amount": 70},
+    ]
+    features = graph_snapshot_features(
+        rows, as_of=datetime.fromisoformat("2027-01-16T00:00:00+00:00")
+    )
+    assert features["acct-000001"]["graph_cycle_member_7d"] == 1.0
+    assert features["acct-000001"]["graph_out_degree_7d"] == 1.0
+    assert features["acct-000002"]["graph_out_degree_7d"] == 1.0
+    assert "acct-000003" not in features
