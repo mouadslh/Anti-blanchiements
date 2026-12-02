@@ -1,4 +1,42 @@
 services:
+  dashboard-api:
+    build:
+      context: ./dashboard
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      POSTGRES_DB: ${POSTGRES_DB:-aml}
+      POSTGRES_USER: ${POSTGRES_USER:-aml}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-aml_local_dev}
+      LABELS_DIR: /app/data/labels
+      LABELS_SEED: ${AML_DEMO_SEED:-44}
+      TRANSACTIONS_DIR: /app/data/transactions
+    volumes:
+      - ./data/labels:/app/data/labels:ro
+      - ./data/transactions:/app/data/transactions:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+    expose:
+      - "8000"
+    mem_limit: 256m
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    ports:
+      - "${FRONTEND_PORT:-8080}:80"
+    depends_on:
+      dashboard-api:
+        condition: service_healthy
+    mem_limit: 256m
+
   kafka:
     image: apache/kafka:4.3.2
     hostname: kafka
@@ -27,7 +65,6 @@ services:
       interval: 10s
       timeout: 5s
       retries: 12
-
   postgres:
     image: postgres:17.11-bookworm
     environment:
@@ -105,9 +142,9 @@ services:
       # A single-seed artifact is for local demonstration only; full evaluation is offline.
       AML_SCORING_CONFIG: ${AML_SCORING_CONFIG:-/app/config/scoring_demo.yaml}
       AML_MODEL_ARTIFACT_DIR: ${AML_MODEL_ARTIFACT_DIR:-/artifacts/models-light-demo}
-      AML_SCORING_INPUT_TOPIC: ${AML_SCORING_INPUT_TOPIC:-features_phase4}
-      AML_SCORING_SCORES_TOPIC: ${AML_SCORING_SCORES_TOPIC:-scores_phase4}
-      AML_SCORING_ALERTS_TOPIC: ${AML_SCORING_ALERTS_TOPIC:-alerts_phase4}
+      AML_SCORING_INPUT_TOPIC: ${AML_SCORING_INPUT_TOPIC:-features}
+      AML_SCORING_SCORES_TOPIC: ${AML_SCORING_SCORES_TOPIC:-scores}
+      AML_SCORING_ALERTS_TOPIC: ${AML_SCORING_ALERTS_TOPIC:-alerts}
       AML_SCORING_MODEL: ${AML_SCORING_MODEL:-rules}
       AML_SCORING_MODEL_SEED: ${AML_SCORING_MODEL_SEED:-44}
       AML_SCORING_BOOTSTRAP_SERVERS: kafka:29092

@@ -133,7 +133,7 @@ def main() -> int:
             wait_for_services()
             phase0_smoke()
             postgres_port = os.environ.get("POSTGRES_PORT", "5433")
-            print(f"Stack is ready: Grafana http://localhost:3000; PostgreSQL localhost:{postgres_port}; Kafka localhost:9092")
+            print(f"Stack is ready: dashboard http://localhost:8080; Grafana http://localhost:3000; PostgreSQL localhost:{postgres_port}; Kafka localhost:9092")
         elif args.command == "down":
             compose("down")
         elif args.command == "reset":

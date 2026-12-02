@@ -116,6 +116,87 @@ def test_graph_rules_detect_a_reciprocal_cycle():
     assert fired == ["directed_cycle"]
 
 
+def test_cycle_risk_score_increases_with_observed_network_evidence():
+    weak_score, _ = rule_prediction({"graph_cycle_member_7d": 1})
+    strong_score, fired = rule_prediction({
+        "graph_cycle_member_7d": 1,
+        "graph_in_degree_7d": 6,
+        "graph_out_degree_7d": 6,
+        "graph_reciprocity_7d": 0.8,
+    })
+    assert strong_score > weak_score
+    assert "directed_cycle" in fired
+
+
+def test_mule_pass_through_with_split_forwarding_and_cash_withdrawal():
+    score, fired = rule_prediction({
+        "distinct_counterparties_7d": 8,
+        "graph_in_amount_7d_mad": 64_000,
+        "graph_out_amount_7d_mad": 41_000,
+        "avg_in_to_out_delay_s_24h": 30_000,
+    })
+    assert score >= 0.92
+    assert "mule_graph_pass_through" in fired
+
+
+def test_three_or_more_hop_circular_flow_proxy_with_uneven_losses():
+    score, fired = rule_prediction({
+        "tx_count_7d": 4,
+        "distinct_counterparties_7d": 3,
+        "graph_in_degree_7d": 2,
+        "graph_out_degree_7d": 2,
+        "graph_in_amount_7d_mad": 52_000,
+        "graph_out_amount_7d_mad": 89_000,
+    })
+    assert score >= 0.92
+    assert "balanced_multi_counterparty_flows" in fired
+
+
+def test_typology_rules_score_layering_mules_and_balanced_round_trips():
+    cases = [
+        (
+            "layering_chain",
+            {
+                "tx_count_24h": 2,
+                "tx_count_7d": 3,
+                "distinct_counterparties_7d": 2,
+                "graph_in_degree_7d": 1,
+                "graph_out_degree_7d": 1,
+                "avg_in_to_out_delay_s_24h": 1800,
+                "inflow_outflow_ratio_24h": 1.05,
+                "total_amount_24h_mad": 150000,
+            },
+        ),
+        (
+            "mule_fan_in_out",
+            {
+                "tx_count_24h": 4,
+                "distinct_counterparties_24h": 3,
+                "graph_in_degree_7d": 3,
+                "graph_out_degree_7d": 1,
+                "avg_in_to_out_delay_s_24h": 7200,
+                "inflow_outflow_ratio_24h": 0.95,
+                "total_amount_24h_mad": 30000,
+            },
+        ),
+        (
+            "balanced_multi_counterparty_flows",
+            {
+                "tx_count_7d": 4,
+                "distinct_counterparties_7d": 2,
+                "graph_in_degree_7d": 1,
+                "graph_out_degree_7d": 1,
+                "graph_in_amount_7d_mad": 50000,
+                "graph_out_amount_7d_mad": 49000,
+            },
+        ),
+    ]
+    for expected_rule, features in cases:
+        score, fired = rule_prediction(features)
+        assert expected_rule in fired
+        assert 0.92 < score <= 0.99
+
+
 def test_graph_snapshot_detects_directed_cycle_and_ignores_future_edges():
     from datetime import datetime
 
