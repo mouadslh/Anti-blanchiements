@@ -35,9 +35,9 @@ evaluation:
     reg_lambda: 2.0
 streaming:
   bootstrap_servers: kafka:29092
-  input_topic: features_phase4
-  scores_topic: scores_phase4
-  alerts_topic: alerts_phase4
+  input_topic: features
+  scores_topic: scores
+  alerts_topic: alerts
   consumer_group: aml-scorer-phase5-v4
   operating_model: rules
   model_seed: 44

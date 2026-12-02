@@ -49,7 +49,11 @@ def load_config(path: str | Path = "config/scoring_baselines.yaml") -> dict[str,
 def rule_prediction(
     features: dict[str, Any], rules_config: dict[str, Any] | None = None
 ) -> tuple[float, list[str]]:
-    """Four explainable baseline rules with scores in [0, 1]."""
+    """Explainable risk score from transaction and account-network evidence.
+
+    The result is a deterministic rule score, not a calibrated probability. Each pattern's
+    score changes with its observed strength so alerts do not all inherit a fixed rule weight.
+    """
     rules_config = rules_config or {}
     def value(name: str) -> float:
         raw = features.get(name)
@@ -98,12 +102,101 @@ def rule_prediction(
         hits.append(("high_risk_channel", float(channel.get("score", 0.65))))
     graph = rules_config.get("graph", {})
     if value("graph_cycle_member_7d") >= 1:
-        hits.append(("directed_cycle", float(graph.get("cycle_score", 0.92))))
+        cycle_base = float(graph.get("cycle_score", 0.92))
+        mutual = value("graph_mutual_counterparties_7d")
+        # Degree/reciprocity are present in streaming features even when the optional
+        # mutual-counterparty extension is absent; use them to avoid a flat cycle score.
+        degree = value("graph_in_degree_7d") + value("graph_out_degree_7d")
+        cycle_strength = min(1.0, max(mutual / 3.0, degree / 12.0))
+        reciprocity = min(1.0, value("graph_reciprocity_7d"))
+        hits.append(("directed_cycle", min(0.99, cycle_base + 0.03 * cycle_strength + 0.02 * reciprocity)))
     if (
         value("graph_in_degree_7d") + value("graph_out_degree_7d")
         >= float(graph.get("hub_min_degree", 12))
     ):
         hits.append(("high_network_degree", float(graph.get("hub_score", 0.70))))
+
+    # Layering chains move funds through connected accounts over short intervals. Require
+    # reciprocal flow evidence and multiple counterparties, rather than transfer channel alone.
+    layering = rules_config.get("layering_chain", {})
+    delay = features.get("avg_in_to_out_delay_s_24h")
+    ratio = value("inflow_outflow_ratio_24h")
+    max_layer_delay = float(layering.get("max_delay_seconds", 12 * 3600))
+    if (
+        value("tx_count_24h") >= float(layering.get("min_tx_count_24h", 2))
+        and value("distinct_counterparties_7d") >= float(layering.get("min_counterparties_7d", 2))
+        and value("graph_in_degree_7d") >= 1
+        and value("graph_out_degree_7d") >= 1
+        and delay is not None
+        and 0 <= float(delay) <= max_layer_delay
+        and float(layering.get("min_flow_ratio", 0.7)) <= ratio <= float(layering.get("max_flow_ratio", 1.4))
+        and value("total_amount_24h_mad") >= float(layering.get("min_total_amount_24h_mad", 100_000))
+    ):
+        speed = max(0.0, 1.0 - float(delay) / max_layer_delay)
+        balance = max(0.0, 1.0 - abs(ratio - 1.0) / 0.7)
+        volume = min(1.0, value("tx_count_7d") / 5.0)
+        score = 0.92 + 0.04 * speed + 0.02 * balance + 0.01 * volume
+        hits.append(("layering_chain", min(0.99, score)))
+
+    # Mule accounts show fan-in followed by onward movement. The ratio and delay make
+    # the signal depend on observed movement, not on a label or a transaction's customer type.
+    mule = rules_config.get("mule_account", {})
+    delay = features.get("avg_in_to_out_delay_s_24h")
+    max_mule_delay = float(mule.get("max_delay_seconds", 24 * 3600))
+    mule_ratio = value("inflow_outflow_ratio_24h")
+    if (
+        value("tx_count_24h") >= float(mule.get("min_tx_count_24h", 4))
+        and value("distinct_counterparties_24h") >= float(mule.get("min_counterparties_24h", 3))
+        and value("graph_in_degree_7d") >= float(mule.get("min_in_degree_7d", 3))
+        and value("graph_out_degree_7d") >= 1
+        and delay is not None
+        and 0 <= float(delay) <= max_mule_delay
+        and float(mule.get("min_flow_ratio", 0.6)) <= mule_ratio <= float(mule.get("max_flow_ratio", 1.5))
+        and value("total_amount_24h_mad") >= float(mule.get("min_total_amount_24h_mad", 20_000))
+    ):
+        speed = max(0.0, 1.0 - float(delay) / max_mule_delay)
+        balance = max(0.0, 1.0 - abs(mule_ratio - 1.0) / 0.8)
+        fan_in = min(1.0, value("graph_in_degree_7d") / 5.0)
+        score = 0.92 + 0.025 * speed + 0.025 * balance + 0.02 * fan_in
+        hits.append(("mule_fan_in_out", min(0.99, score)))
+
+    # The generated pass-through cases include cash withdrawals and split forwarding;
+    # the 24h inflow/outflow ratio can therefore be much lower than 1. Use the graph's
+    # internal transfer volumes plus an observed short inbound-to-outbound delay.
+    graph_in = value("graph_in_amount_7d_mad")
+    graph_out = value("graph_out_amount_7d_mad")
+    pass_ratio = graph_out / graph_in if graph_in > 0 else 0.0
+    if (
+        value("distinct_counterparties_7d") >= 3
+        and graph_in >= 20_000
+        and graph_out >= 20_000
+        and 0.20 <= pass_ratio <= 0.90
+        and delay is not None
+        and 0 <= float(delay) <= 24 * 3600
+    ):
+        speed = 1.0 - float(delay) / (24 * 3600)
+        hits.append(("mule_graph_pass_through", min(0.99, 0.92 + 0.04 * speed)))
+
+    # The per-account stream cannot see an entire multi-account cycle directly. A balanced
+    # multi-counterparty flow is a proxy; the rule name does not claim a proven cycle.
+    round_trip = rules_config.get("round_trip_flow", {})
+    inflow_7d = value("graph_in_amount_7d_mad")
+    outflow_7d = value("graph_out_amount_7d_mad")
+    amount_ratio = inflow_7d / outflow_7d if outflow_7d > 0 else 0.0
+    if (
+        value("tx_count_7d") >= float(round_trip.get("min_tx_count_7d", 2))
+        and value("distinct_counterparties_7d") >= float(round_trip.get("min_counterparties_7d", 2))
+        and value("graph_in_degree_7d") >= 1
+        and value("graph_out_degree_7d") >= 1
+        and inflow_7d >= float(round_trip.get("min_amount_7d_mad", 25_000))
+        and outflow_7d >= float(round_trip.get("min_amount_7d_mad", 25_000))
+        and float(round_trip.get("min_amount_ratio", 0.35)) <= amount_ratio <= float(round_trip.get("max_amount_ratio", 2.8))
+    ):
+        balance = max(0.0, 1.0 - abs(amount_ratio - 1.0) / 1.8)
+        volume = min(1.0, value("tx_count_7d") / 5.0)
+        distinct = min(1.0, value("distinct_counterparties_7d") / 4.0)
+        score = 0.92 + 0.035 * balance + 0.02 * volume + 0.015 * distinct
+        hits.append(("balanced_multi_counterparty_flows", min(0.99, score)))
     return max((score for _, score in hits), default=0.0), [name for name, _ in hits]
 
 
